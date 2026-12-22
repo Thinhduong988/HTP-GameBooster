@@ -1,0 +1,253 @@
+package com.htp.gamebooster.adb
+
+import android.content.Context
+import android.os.Build
+import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import android.sun.security.x509.AlgorithmId
+import android.sun.security.x509.CertificateAlgorithmId
+import android.sun.security.x509.CertificateExtensions
+import android.sun.security.x509.CertificateIssuerName
+import android.sun.security.x509.CertificateSerialNumber
+import android.sun.security.x509.CertificateSubjectName
+import android.sun.security.x509.CertificateValidity
+import android.sun.security.x509.CertificateVersion
+import android.sun.security.x509.CertificateX509Key
+import android.sun.security.x509.KeyIdentifier
+import android.sun.security.x509.PrivateKeyUsageExtension
+import android.sun.security.x509.SubjectKeyIdentifierExtension
+import android.sun.security.x509.X500Name
+import android.sun.security.x509.X509CertImpl
+import android.sun.security.x509.X509CertInfo
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.cert.Certificate
+import java.security.cert.CertificateFactory
+import java.security.spec.PKCS8EncodedKeySpec
+import java.util.Date
+import java.util.Random
+
+class HtpAdbManager private constructor(context: Context) : AbsAdbConnectionManager() {
+
+    private val appContext = context.applicationContext
+    private var mPrivateKey: PrivateKey
+    private var mCertificate: Certificate
+
+    private val _connectionState = MutableStateFlow(AdbState.DISCONNECTED)
+    val connectionState: StateFlow<AdbState> = _connectionState.asStateFlow()
+
+    private val _adbLogs = MutableStateFlow<List<String>>(emptyList())
+    val adbLogs: StateFlow<List<String>> = _adbLogs.asStateFlow()
+
+    enum class AdbState {
+        DISCONNECTED,
+        PAIRING,
+        CONNECTING,
+        CONNECTED
+    }
+
+    init {
+        api = Build.VERSION.SDK_INT
+        val keyFile = File(appContext.filesDir, "htp_adb_key.pk8")
+        val certFile = File(appContext.filesDir, "htp_adb_cert.der")
+
+        if (keyFile.exists() && certFile.exists()) {
+            val loaded = runCatching {
+                val keyBytes = keyFile.readBytes()
+                val kf = KeyFactory.getInstance("RSA")
+                val priv = kf.generatePrivate(PKCS8EncodedKeySpec(keyBytes))
+                val cf = CertificateFactory.getInstance("X.509")
+                val cert = certFile.inputStream().use { cf.generateCertificate(it) }
+                priv to cert
+            }.getOrNull()
+
+            if (loaded != null) {
+                mPrivateKey = loaded.first
+                mCertificate = loaded.second
+            } else {
+                val generated = generateAndSaveKeyPair(keyFile, certFile)
+                mPrivateKey = generated.first
+                mCertificate = generated.second
+            }
+        } else {
+            val generated = generateAndSaveKeyPair(keyFile, certFile)
+            mPrivateKey = generated.first
+            mCertificate = generated.second
+        }
+    }
+
+    private fun generateAndSaveKeyPair(
+        keyFile: File,
+        certFile: File
+    ): Pair<PrivateKey, Certificate> {
+        val kpg = KeyPairGenerator.getInstance("RSA")
+        kpg.initialize(2048, SecureRandom())
+        val kp = kpg.generateKeyPair()
+        val priv = kp.private
+        val pub = kp.public
+
+        val subject = "CN=HTP Game Booster"
+        val algo = "SHA512withRSA"
+        val notBefore = Date()
+        val notAfter = Date(System.currentTimeMillis() + 3650L * 86400_000L) // 10 years
+
+        val extensions = CertificateExtensions()
+        extensions.set(
+            "SubjectKeyIdentifier",
+            SubjectKeyIdentifierExtension(KeyIdentifier(pub).identifier)
+        )
+        val x500Name = X500Name(subject)
+        extensions.set("PrivateKeyUsage", PrivateKeyUsageExtension(notBefore, notAfter))
+
+        val certInfo = X509CertInfo()
+        certInfo.set("version", CertificateVersion(2))
+        certInfo.set("serialNumber", CertificateSerialNumber(Random().nextInt() and Int.MAX_VALUE))
+        certInfo.set("algorithmID", CertificateAlgorithmId(AlgorithmId.get(algo)))
+        certInfo.set("subject", CertificateSubjectName(x500Name))
+        certInfo.set("key", CertificateX509Key(pub))
+        certInfo.set("validity", CertificateValidity(notBefore, notAfter))
+        certInfo.set("issuer", CertificateIssuerName(x500Name))
+        certInfo.set("extensions", extensions)
+
+        val certImpl = X509CertImpl(certInfo)
+        certImpl.sign(priv, algo)
+
+        keyFile.writeBytes(priv.encoded)
+        certFile.writeBytes(certImpl.encoded)
+        return priv to certImpl
+    }
+
+    override fun getPrivateKey(): PrivateKey = mPrivateKey
+
+    override fun getCertificate(): Certificate = mCertificate
+
+    override fun getDeviceName(): String = "HTP-GameBooster"
+
+    fun appendLog(msg: String) {
+        _adbLogs.value = (_adbLogs.value + msg).takeLast(30)
+    }
+
+    suspend fun pairDevice(host: String, port: Int, code: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            _connectionState.value = AdbState.PAIRING
+            appendLog("> Đang ghép đôi $host:$port...")
+            runCatching {
+                val ok = pair(host, port, code.trim())
+                if (ok) {
+                    appendLog("✓ Ghép đôi thành công!")
+                } else {
+                    appendLog("✗ Ghép đôi thất bại (kiểm tra lại mã 6 số hoặc cổng).")
+                }
+                _connectionState.value =
+                    if (isConnected) AdbState.CONNECTED else AdbState.DISCONNECTED
+                ok
+            }.onFailure { e ->
+                appendLog("✗ Lỗi ghép đôi: ${e.message}")
+                _connectionState.value = AdbState.DISCONNECTED
+            }
+        }
+
+    suspend fun connectToDevice(host: String, port: Int): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            _connectionState.value = AdbState.CONNECTING
+            appendLog("> Đang kết nối ADB tới $host:$port...")
+            runCatching {
+                val ok = connect(host, port)
+                if (ok) {
+                    _connectionState.value = AdbState.CONNECTED
+                    appendLog("✓ Đã kết nối ADB ($host:$port)!")
+                } else {
+                    _connectionState.value = AdbState.DISCONNECTED
+                    appendLog("✗ Không thể kết nối ADB.")
+                }
+                ok
+            }.onFailure { e ->
+                _connectionState.value = AdbState.DISCONNECTED
+                appendLog("✗ Lỗi kết nối: ${e.message}")
+            }
+        }
+
+    suspend fun autoConnectTls(timeoutMs: Long = 5000L): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            _connectionState.value = AdbState.CONNECTING
+            appendLog("> Tự động tìm cổng Gỡ lỗi không dây...")
+            runCatching {
+                val ok = autoConnect(appContext, timeoutMs)
+                if (ok) {
+                    _connectionState.value = AdbState.CONNECTED
+                    appendLog("✓ Kết nối ADB tự động thành công!")
+                } else {
+                    _connectionState.value = AdbState.DISCONNECTED
+                    appendLog("✗ Không tìm thấy cổng ADB đang mở. Hãy nhập cổng kết nối thủ công.")
+                }
+                ok
+            }.onFailure { e ->
+                _connectionState.value = AdbState.DISCONNECTED
+                appendLog("✗ Lỗi tự động kết nối: ${e.message}")
+            }
+        }
+
+    suspend fun disconnectAdb() = withContext(Dispatchers.IO) {
+        runCatching { disconnect() }
+        _connectionState.value = AdbState.DISCONNECTED
+        appendLog("> Đã ngắt kết nối ADB.")
+    }
+
+    suspend fun execShell(command: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!isConnected) {
+            _connectionState.value = AdbState.DISCONNECTED
+            return@withContext Result.failure(IllegalStateException("Chưa kết nối ADB"))
+        }
+        runCatching {
+            appendLog("$ $command")
+            val stream = openStream("shell:$command")
+            val output = StringBuilder()
+            stream.use { s ->
+                BufferedReader(InputStreamReader(s.openInputStream(), StandardCharsets.UTF_8)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        if (output.isNotEmpty()) output.append('\n')
+                        output.append(line)
+                    }
+                }
+            }
+            val resultStr = output.toString().trim()
+            if (resultStr.isNotEmpty()) {
+                appendLog(resultStr)
+            } else {
+                appendLog("✓ Thực thi xong")
+            }
+            resultStr
+        }.onFailure { e ->
+            appendLog("✗ Lỗi lệnh: ${e.message}")
+            if (!isConnected) {
+                _connectionState.value = AdbState.DISCONNECTED
+            }
+        }
+    }
+
+    fun refreshConnectionFlag() {
+        _connectionState.value = if (isConnected) AdbState.CONNECTED else AdbState.DISCONNECTED
+    }
+
+    companion object {
+        @Volatile
+        private var instance: HtpAdbManager? = null
+
+        fun getInstance(context: Context): HtpAdbManager {
+            return instance ?: synchronized(this) {
+                instance ?: HtpAdbManager(context).also { instance = it }
+            }
+        }
+    }
+}

@@ -3,11 +3,15 @@ package com.htp.gamebooster.adb
 import android.content.Context
 import android.os.Build
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import android.sun.security.x509.AlgorithmId
 import android.sun.security.x509.CertificateAlgorithmId
 import android.sun.security.x509.CertificateExtensions
@@ -24,8 +28,10 @@ import android.sun.security.x509.X500Name
 import android.sun.security.x509.X509CertImpl
 import android.sun.security.x509.X509CertInfo
 import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -42,6 +48,11 @@ class HtpAdbManager private constructor(context: Context) : AbsAdbConnectionMana
     private val appContext = context.applicationContext
     private var mPrivateKey: PrivateKey
     private var mCertificate: Certificate
+
+    private val shellMutex = Mutex()
+    private var shellStream: AdbStream? = null
+    private var shellWriter: BufferedWriter? = null
+    private var shellReader: BufferedReader? = null
 
     private val _connectionState = MutableStateFlow(AdbState.DISCONNECTED)
     val connectionState: StateFlow<AdbState> = _connectionState.asStateFlow()
@@ -208,46 +219,92 @@ class HtpAdbManager private constructor(context: Context) : AbsAdbConnectionMana
             }
         }
 
+    private fun closeShellQuietly() {
+        runCatching { shellWriter?.close() }
+        runCatching { shellReader?.close() }
+        runCatching { shellStream?.close() }
+        shellWriter = null
+        shellReader = null
+        shellStream = null
+    }
+
     suspend fun disconnectAdb() = withContext(Dispatchers.IO) {
+        closeShellQuietly()
         runCatching { disconnect() }
         _connectionState.value = AdbState.DISCONNECTED
         appendLog("> Đã ngắt kết nối ADB.")
     }
 
     suspend fun execShell(command: String): Result<String> = withContext(Dispatchers.IO) {
-        if (!isConnected) {
-            _connectionState.value = AdbState.DISCONNECTED
-            appendLog("✗ Chưa kết nối ADB!")
-            return@withContext Result.failure(IllegalStateException("Chưa kết nối ADB"))
-        }
-        runCatching {
-            appendLog("$ $command")
-            val stream = openStream("shell:$command")
-            val output = StringBuilder()
-            stream.use { s ->
-                BufferedReader(InputStreamReader(s.openInputStream(), StandardCharsets.UTF_8)).use { reader ->
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
+        shellMutex.withLock {
+            if (!isConnected) {
+                closeShellQuietly()
+                _connectionState.value = AdbState.DISCONNECTED
+                appendLog("✗ Chưa kết nối ADB!")
+                return@withLock Result.failure(IllegalStateException("Chưa kết nối ADB"))
+            }
+
+            runCatching {
+                appendLog("$ $command")
+                if (shellStream == null || shellStream!!.isClosed || shellWriter == null || shellReader == null) {
+                    closeShellQuietly()
+                    val s = openStream("shell:")
+                    shellStream = s
+                    shellWriter = BufferedWriter(OutputStreamWriter(s.openOutputStream(), StandardCharsets.UTF_8))
+                    shellReader = BufferedReader(InputStreamReader(s.openInputStream(), StandardCharsets.UTF_8))
+                    // Disable PTY echo if present
+                    shellWriter!!.write("stty -echo 2>/dev/null\n")
+                    shellWriter!!.flush()
+                }
+
+                val marker = "__HTP_END_${System.nanoTime()}__"
+                val fullCmd = "$command 2>&1; echo ${marker}:$?\n"
+                shellWriter!!.write(fullCmd)
+                shellWriter!!.flush()
+
+                val output = StringBuilder()
+                var exitCode = 0
+                withTimeout(8000L) {
+                    while (true) {
+                        val line = shellReader!!.readLine() ?: break
+                        val idx = line.indexOf(marker)
+                        if (idx >= 0) {
+                            val before = line.substring(0, idx).trim()
+                            if (before.isNotEmpty()) {
+                                if (output.isNotEmpty()) output.append('\n')
+                                output.append(before)
+                            }
+                            val after = line.substring(idx + marker.length).removePrefix(":").trim()
+                            exitCode = after.toIntOrNull() ?: 0
+                            break
+                        }
+                        // Skip echoed command line if device PTY echoed it
+                        if (line.contains(marker)) continue
+                        if (line.trim() == "$command 2>&1; echo ${marker}:\$?".trim()) continue
                         if (output.isNotEmpty()) output.append('\n')
                         output.append(line)
                     }
                 }
-            }
-            val resultStr = output.toString().trim()
-            if (resultStr.contains("SecurityException", ignoreCase = true) ||
-                resultStr.contains("Permission denial", ignoreCase = true)
-            ) {
-                appendLog("⚠ Thiếu quyền bảo mật: Bật thêm 'Gỡ lỗi USB (Cài đặt bảo mật)' trong Nhà phát triển.")
-            } else if (resultStr.isNotEmpty()) {
-                appendLog(resultStr)
-            } else {
-                appendLog("✓ Đã thực thi")
-            }
-            resultStr
-        }.onFailure { e ->
-            appendLog("✗ Lỗi lệnh: ${e.message}")
-            if (!isConnected) {
-                _connectionState.value = AdbState.DISCONNECTED
+
+                val resultStr = output.toString().trim()
+                if (resultStr.contains("SecurityException", ignoreCase = true) ||
+                    resultStr.contains("Permission denial", ignoreCase = true)
+                ) {
+                    appendLog("⚠ Thiếu quyền bảo mật: Bật thêm 'Gỡ lỗi USB (Cài đặt bảo mật)' trong Nhà phát triển.")
+                } else if (exitCode != 0 && resultStr.isEmpty()) {
+                    appendLog("⚠ Lệnh trả về mã $exitCode")
+                } else if (resultStr.isNotEmpty()) {
+                    appendLog(resultStr)
+                } else {
+                    appendLog("✓ Thành công")
+                }
+                resultStr
+            }.onFailure { e ->
+                closeShellQuietly()
+                appendLog("✗ Lỗi lệnh: ${e.message}")
+                if (!isConnected) {
+                    _connectionState.value = AdbState.DISCONNECTED
+                }
             }
         }
     }

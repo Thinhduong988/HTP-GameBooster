@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.htp.gamebooster.adb.HtpAdbManager
 import com.htp.gamebooster.overlay.CrosshairOverlayService
+import com.htp.gamebooster.overlay.GameSidebarService
 import com.htp.gamebooster.system.DeviceMonitor
 import com.htp.gamebooster.system.DeviceTelemetry
 import com.htp.gamebooster.ui.theme.*
@@ -38,6 +39,7 @@ fun DashboardScreen(
     val scope = rememberCoroutineScope()
     val adbState by adbManager.connectionState.collectAsState()
     val overlayRunning by CrosshairOverlayService.isRunning.collectAsState()
+    val sidebarRunning by GameSidebarService.isRunning.collectAsState()
 
     var telemetry by remember { mutableStateOf(DeviceMonitor.readTelemetry(context)) }
     var pingMs by remember { mutableStateOf<Int?>(null) }
@@ -316,14 +318,68 @@ fun DashboardScreen(
             }
         }
 
-        // Launch Free Fire Button
+        // iQOO-style Game Sidebar Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            border = BorderStroke(
+                1.dp,
+                if (sidebarRunning) NeonCyan.copy(alpha = 0.7f) else BorderSubtle
+            ),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Game Sidebar nổi (kiểu iQOO)",
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Hiện thanh HTP ở mép màn hình để chỉnh Monster Mode, Tâm ngắm & Macro ngay trong game",
+                        color = TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = sidebarRunning,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            if (!Settings.canDrawOverlays(context)) {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                )
+                            } else {
+                                GameSidebarService.start(context)
+                            }
+                        } else {
+                            GameSidebarService.stop(context)
+                        }
+                    }
+                )
+            }
+        }
+
+        // Launch Free Fire VN Button
         Button(
             onClick = {
+                if (Settings.canDrawOverlays(context) && !sidebarRunning) {
+                    GameSidebarService.start(context)
+                }
                 val ok = DeviceMonitor.launchFreeFire(context)
                 if (!ok) {
                     Toast.makeText(
                         context,
-                        "Không tìm thấy Free Fire / Free Fire MAX trên máy",
+                        "Không tìm thấy Free Fire VN / Free Fire MAX trên máy",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -338,9 +394,9 @@ fun DashboardScreen(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = when (ffPackage) {
-                    "com.dts.freefiremax" -> "VÀO FREE FIRE MAX NGAY"
-                    "com.dts.freefireth" -> "VÀO FREE FIRE NGAY"
-                    else -> "MỞ FREE FIRE (CHƯA CÀI)"
+                    "com.dts.freefiremax" -> "VÀO FREE FIRE VN (MAX) NGAY"
+                    "com.dts.freefirevn", "com.dts.freefireth" -> "VÀO FREE FIRE VN NGAY"
+                    else -> "MỞ FREE FIRE VN (CHƯA CÀI)"
                 },
                 color = Color.White,
                 fontWeight = FontWeight.ExtraBold,

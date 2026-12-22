@@ -74,7 +74,11 @@ object DeviceMonitor {
 
     fun findFreeFirePackage(context: Context): String? {
         val pm = context.packageManager
-        val candidates = listOf("com.dts.freefiremax", "com.dts.freefireth")
+        val candidates = listOf(
+            "com.dts.freefirevn",
+            "com.dts.freefireth",
+            "com.dts.freefiremax"
+        )
         for (pkg in candidates) {
             if (pm.getLaunchIntentForPackage(pkg) != null) {
                 return pkg

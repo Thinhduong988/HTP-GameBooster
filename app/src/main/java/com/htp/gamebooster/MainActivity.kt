@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Icon
@@ -36,6 +37,7 @@ import androidx.core.content.ContextCompat
 import com.htp.gamebooster.adb.HtpAdbManager
 import com.htp.gamebooster.ui.screens.AdbTweaksScreen
 import com.htp.gamebooster.ui.screens.DashboardScreen
+import com.htp.gamebooster.ui.screens.MacroScreen
 import com.htp.gamebooster.ui.screens.SensitivityScreen
 import com.htp.gamebooster.ui.screens.TouchAndCrosshairScreen
 import com.htp.gamebooster.ui.theme.BgDark
@@ -88,6 +90,7 @@ private fun HtpMainApp(adbManager: HtpAdbManager) {
         NavTab("Trang chủ", Icons.Default.Home),
         NavTab("ADB", Icons.Default.WifiTethering),
         NavTab("Tâm & Vuốt", Icons.Default.MyLocation),
+        NavTab("Macro", Icons.Default.TouchApp),
         NavTab("Độ nhạy", Icons.Default.Tune)
     )
 
@@ -100,7 +103,7 @@ private fun HtpMainApp(adbManager: HtpAdbManager) {
                         selected = selectedTab == index,
                         onClick = { selectedTab = index },
                         icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, fontSize = 11.sp) },
+                        label = { Text(tab.label, fontSize = 10.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = NeonCyan,
                             selectedTextColor = NeonCyan,
@@ -126,7 +129,8 @@ private fun HtpMainApp(adbManager: HtpAdbManager) {
                 )
                 1 -> AdbTweaksScreen(adbManager = adbManager)
                 2 -> TouchAndCrosshairScreen()
-                3 -> SensitivityScreen(adbManager = adbManager)
+                3 -> MacroScreen(adbManager = adbManager)
+                4 -> SensitivityScreen(adbManager = adbManager)
             }
         }
     }

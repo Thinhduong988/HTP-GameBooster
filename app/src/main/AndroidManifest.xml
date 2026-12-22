@@ -13,6 +13,7 @@
 
     <queries>
         <package android:name="com.dts.freefireth" />
+        <package android:name="com.dts.freefirevn" />
         <package android:name="com.dts.freefiremax" />
     </queries>
 
@@ -45,6 +46,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Custom gaming crosshair overlay" />
+        </service>
+
+        <service
+            android:name=".overlay.GameSidebarService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="iQOO style floating game sidebar" />
         </service>
 
         <receiver

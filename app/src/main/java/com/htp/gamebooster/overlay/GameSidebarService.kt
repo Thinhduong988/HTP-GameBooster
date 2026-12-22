@@ -23,6 +23,8 @@ import androidx.core.app.NotificationCompat
 import com.htp.gamebooster.HtpApplication
 import com.htp.gamebooster.MainActivity
 import com.htp.gamebooster.adb.HtpAdbManager
+import com.htp.gamebooster.macro.MacroActionType
+import com.htp.gamebooster.macro.MacroProfile
 import com.htp.gamebooster.macro.MacroRepository
 import com.htp.gamebooster.macro.MacroRunner
 import com.htp.gamebooster.system.DeviceMonitor
@@ -62,7 +64,13 @@ class GameSidebarService : Service() {
     private var modeBalBtn: TextView? = null
     private var modeMonsterBtn: TextView? = null
     private var crosshairBtn: TextView? = null
-    private var macroBtn: TextView? = null
+
+    // In-game Macro Tuner state
+    private var macroList: MutableList<MacroProfile> = mutableListOf()
+    private var selectedMacroIndex = 0
+    private var macroTitleView: TextView? = null
+    private var macroParamsView: TextView? = null
+    private var macroRunBtn: TextView? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -190,6 +198,9 @@ class GameSidebarService : Service() {
         removeCurrentView()
         isExpanded = true
 
+        macroList = MacroRepository.loadMacros(this).toMutableList()
+        if (selectedMacroIndex >= macroList.size) selectedMacroIndex = 0
+
         val density = resources.displayMetrics.density
         val pad = (12 * density).toInt()
         val adbManager = HtpAdbManager.getInstance(applicationContext)
@@ -197,9 +208,9 @@ class GameSidebarService : Service() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
-            layoutParams = LinearLayout.LayoutParams((255 * density).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams((270 * density).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E80B0E14"))
+                setColor(Color.parseColor("#EB0B0E14"))
                 cornerRadius = 16 * density
                 setStroke((1.5f * density).toInt(), Color.parseColor(if (currentMode == GamePerfMode.MONSTER) "#FF5722" else "#00E5FF"))
             }
@@ -233,7 +244,7 @@ class GameSidebarService : Service() {
             text = "Đang đọc thông số..."
             setTextColor(Color.parseColor("#E2E8F0"))
             textSize = 11f
-            setPadding(0, (6 * density).toInt(), 0, (10 * density).toInt())
+            setPadding(0, (4 * density).toInt(), 0, (8 * density).toInt())
         }
         telemetryText = telemView
         panel.addView(telemView)
@@ -249,25 +260,23 @@ class GameSidebarService : Service() {
         // 3 Modes Row
         val modesRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, (6 * density).toInt(), 0, (10 * density).toInt())
+            setPadding(0, (4 * density).toInt(), 0, (8 * density).toInt())
         }
 
-        fun makeModeBtn(mode: GamePerfMode, weight: Float = 1f): TextView {
+        fun makeModeBtn(mode: GamePerfMode): TextView {
             return TextView(this).apply {
                 text = mode.label
                 gravity = Gravity.CENTER
-                textSize = 11f
+                textSize = 10.5f
                 setTypeface(null, Typeface.BOLD)
-                setPadding((4 * density).toInt(), (7 * density).toInt(), (4 * density).toInt(), (7 * density).toInt())
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight).apply {
+                setPadding((4 * density).toInt(), (6 * density).toInt(), (4 * density).toInt(), (6 * density).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = (4 * density).toInt()
                 }
                 setOnClickListener {
                     currentMode = mode
                     updateModeButtons()
-                    serviceScope.launch {
-                        applyPerformanceMode(adbManager, mode)
-                    }
+                    serviceScope.launch { applyPerformanceMode(adbManager, mode) }
                 }
             }
         }
@@ -281,24 +290,175 @@ class GameSidebarService : Service() {
         panel.addView(modesRow)
         updateModeButtons()
 
+        // --- IN-GAME MACRO TUNER BOX ---
+        val macroBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((8 * density).toInt(), (8 * density).toInt(), (8 * density).toInt(), (8 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = (8 * density).toInt()
+            }
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#141923"))
+                cornerRadius = 10 * density
+                setStroke((1 * density).toInt(), Color.parseColor("#263044"))
+            }
+        }
+
+        val macroHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val prevBtn = TextView(context).apply {
+                text = " ◀ "
+                setTextColor(Color.parseColor("#00E5FF"))
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setOnClickListener {
+                    if (macroList.isNotEmpty()) {
+                        selectedMacroIndex = (selectedMacroIndex - 1 + macroList.size) % macroList.size
+                        refreshMacroUi()
+                    }
+                }
+            }
+            val titleTv = TextView(context).apply {
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            macroTitleView = titleTv
+            val nextBtn = TextView(context).apply {
+                text = " ▶ "
+                setTextColor(Color.parseColor("#00E5FF"))
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setOnClickListener {
+                    if (macroList.isNotEmpty()) {
+                        selectedMacroIndex = (selectedMacroIndex + 1) % macroList.size
+                        refreshMacroUi()
+                    }
+                }
+            }
+            addView(prevBtn)
+            addView(titleTv)
+            addView(nextBtn)
+        }
+        macroBox.addView(macroHeader)
+
+        val paramsTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 10.5f
+            gravity = Gravity.CENTER
+            setPadding(0, (4 * density).toInt(), 0, (6 * density).toInt())
+        }
+        macroParamsView = paramsTv
+        macroBox.addView(paramsTv)
+
+        fun makeMiniBtn(label: String, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 10f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((4 * density).toInt(), (5 * density).toInt(), (4 * density).toInt(), (5 * density).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (3 * density).toInt()
+                }
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#1B2230"))
+                    cornerRadius = 6 * density
+                }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        // Row 1: Speed & Pull height tuning
+        val tuneRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, (6 * density).toInt())
+            addView(makeMiniBtn("-15ms") { adjustCurrentMacro(deltaDuration = -15) })
+            addView(makeMiniBtn("+15ms") { adjustCurrentMacro(deltaDuration = 15) })
+            addView(makeMiniBtn("▲ Kéo") { adjustCurrentMacro(deltaY2 = -25) })
+            addView(makeMiniBtn("▼ Hạ") { adjustCurrentMacro(deltaY2 = 25) })
+        }
+        macroBox.addView(tuneRow)
+
+        // Row 2: Repeat, Save, Run
+        val macroActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(makeMiniBtn("Lặp +1") { adjustCurrentMacro(deltaRepeat = 1) })
+            addView(makeMiniBtn("Lưu") {
+                macroList.getOrNull(selectedMacroIndex)?.let {
+                    MacroRepository.saveMacro(this@GameSidebarService, it)
+                    Toast.makeText(this@GameSidebarService, "Đã lưu ${it.name}!", Toast.LENGTH_SHORT).show()
+                }
+            })
+            val runBtn = TextView(context).apply {
+                text = "CHẠY"
+                setTextColor(Color.WHITE)
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((6 * density).toInt(), (5 * density).toInt(), (6 * density).toInt(), (5 * density).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#FF5722"))
+                    cornerRadius = 6 * density
+                }
+                setOnClickListener {
+                    if (MacroRunner.isRunning.value) {
+                        MacroRunner.stop()
+                        text = "CHẠY"
+                    } else {
+                        val m = macroList.getOrNull(selectedMacroIndex)
+                        if (m != null) {
+                            text = "DỪNG"
+                            MacroRunner.runMacro(
+                                adbManager = adbManager,
+                                profile = m,
+                                onError = { msg ->
+                                    serviceScope.launch {
+                                        Toast.makeText(this@GameSidebarService, msg, Toast.LENGTH_SHORT).show()
+                                        text = "CHẠY"
+                                    }
+                                },
+                                onComplete = {
+                                    serviceScope.launch { text = "CHẠY" }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            macroRunBtn = runBtn
+            addView(runBtn)
+        }
+        macroBox.addView(macroActionRow)
+        panel.addView(macroBox)
+        refreshMacroUi()
+
         // Quick Actions
         fun makeActionBtn(label: String, accentHex: String = "#00E5FF", onClick: () -> Unit): TextView {
             return TextView(this).apply {
                 text = label
                 setTextColor(Color.WHITE)
-                textSize = 12f
+                textSize = 11.5f
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setPadding((8 * density).toInt(), (8 * density).toInt(), (8 * density).toInt(), (8 * density).toInt())
+                setPadding((8 * density).toInt(), (7 * density).toInt(), (8 * density).toInt(), (7 * density).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = (6 * density).toInt()
+                    bottomMargin = (5 * density).toInt()
                 }
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#1B2230"))
-                    cornerRadius = 10 * density
+                    cornerRadius = 9 * density
                     setStroke((1 * density).toInt(), Color.parseColor(accentHex))
                 }
                 setOnClickListener { onClick() }
@@ -319,46 +479,13 @@ class GameSidebarService : Service() {
         }
         panel.addView(crosshairBtn)
 
-        macroBtn = makeActionBtn(
-            label = if (MacroRunner.isRunning.value) "Dừng Macro" else "Chạy Macro đầu tiên",
-            accentHex = "#FF5722"
-        ) {
-            if (MacroRunner.isRunning.value) {
-                MacroRunner.stop()
-                macroBtn?.text = "Chạy Macro đầu tiên"
-            } else {
-                val firstMacro = MacroRepository.loadMacros(this).firstOrNull()
-                if (firstMacro == null) {
-                    Toast.makeText(this, "Chưa có Macro nào", Toast.LENGTH_SHORT).show()
-                } else {
-                    macroBtn?.text = "Đang chạy: ${firstMacro.name}..."
-                    MacroRunner.runMacro(
-                        adbManager = adbManager,
-                        profile = firstMacro,
-                        onError = { msg ->
-                            serviceScope.launch {
-                                Toast.makeText(this@GameSidebarService, msg, Toast.LENGTH_SHORT).show()
-                                macroBtn?.text = "Chạy Macro đầu tiên"
-                            }
-                        },
-                        onComplete = {
-                            serviceScope.launch {
-                                macroBtn?.text = "Chạy Macro đầu tiên"
-                            }
-                        }
-                    )
-                }
-            }
-        }
-        panel.addView(macroBtn)
-
         panel.addView(makeActionBtn("Dọn RAM nền (ADB)", "#00E5FF") {
             serviceScope.launch {
                 if (adbManager.isConnected) {
                     adbManager.execShell("am kill-all")
                     Toast.makeText(this@GameSidebarService, "Đã dọn app nền!", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this@GameSidebarService, "Cần kết nối ADB trong tab ADB", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@GameSidebarService, "Chưa kết nối ADB!", Toast.LENGTH_SHORT).show()
                 }
             }
         })
@@ -373,6 +500,49 @@ class GameSidebarService : Service() {
         runCatching { windowManager?.addView(panel, lp) }
 
         startTelemetryUpdates()
+    }
+
+    private fun adjustCurrentMacro(
+        deltaDuration: Int = 0,
+        deltaY2: Int = 0,
+        deltaRepeat: Int = 0
+    ) {
+        val current = macroList.getOrNull(selectedMacroIndex) ?: return
+        val updatedSteps = current.steps.mapIndexed { idx, step ->
+            if (idx == 0 && step.type == MacroActionType.SWIPE) {
+                step.copy(
+                    durationMs = (step.durationMs + deltaDuration).coerceIn(25, 600),
+                    y2 = (step.y2 + deltaY2).coerceIn(50, 2200)
+                )
+            } else {
+                step
+            }
+        }
+        val nextRepeat = if (deltaRepeat != 0) {
+            val r = current.repeatCount + deltaRepeat
+            if (r > 5) 1 else r
+        } else {
+            current.repeatCount
+        }
+        macroList[selectedMacroIndex] = current.copy(steps = updatedSteps, repeatCount = nextRepeat)
+        refreshMacroUi()
+    }
+
+    private fun refreshMacroUi() {
+        val m = macroList.getOrNull(selectedMacroIndex)
+        if (m == null) {
+            macroTitleView?.text = "Chưa có Macro"
+            macroParamsView?.text = "Tạo Macro ở tab Macro trong app"
+            return
+        }
+        macroTitleView?.text = m.name
+        val first = m.steps.firstOrNull()
+        macroParamsView?.text = if (first != null && first.type == MacroActionType.SWIPE) {
+            "Vuốt: ${first.durationMs}ms • Y2: ${first.y2}px • Lặp ${m.repeatCount}x"
+        } else {
+            "${m.steps.size} bước • Lặp ${m.repeatCount}x"
+        }
+        macroRunBtn?.text = if (MacroRunner.isRunning.value) "DỪNG" else "CHẠY"
     }
 
     private fun updateModeButtons() {

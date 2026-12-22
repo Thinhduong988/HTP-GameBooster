@@ -65,9 +65,15 @@ class NsdDiscoveryHelper(context: Context) {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                         @Suppress("DEPRECATION")
-                        val host = serviceInfo.host?.hostAddress ?: "127.0.0.1"
+                        val rawHost = serviceInfo.host?.hostAddress ?: "127.0.0.1"
+                        // Prefer IPv4; on-device Wireless Debugging always accepts 127.0.0.1
+                        val host = if (rawHost.contains(":") || rawHost == "0.0.0.0") {
+                            "127.0.0.1"
+                        } else {
+                            rawHost
+                        }
                         val port = serviceInfo.port
-                        if (port > 0) {
+                        if (port in 1..65535) {
                             onResolved(
                                 DiscoveredAdbEndpoint(
                                     host = host,

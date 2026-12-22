@@ -140,13 +140,19 @@ class HtpAdbManager private constructor(context: Context) : AbsAdbConnectionMana
     suspend fun pairDevice(host: String, port: Int, code: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
             _connectionState.value = AdbState.PAIRING
-            appendLog("> Đang ghép đôi $host:$port...")
+            val cleanCode = code.trim()
+            val targetHost = if (host.isBlank() || host.contains(":")) "127.0.0.1" else host.trim()
+            appendLog("> Đang ghép đôi $targetHost:$port...")
             runCatching {
-                val ok = pair(host, port, code.trim())
+                var ok = runCatching { pair(targetHost, port, cleanCode) }.getOrDefault(false)
+                if (!ok && targetHost != "127.0.0.1") {
+                    appendLog("> Thử lại qua 127.0.0.1:$port...")
+                    ok = pair("127.0.0.1", port, cleanCode)
+                }
                 if (ok) {
                     appendLog("✓ Ghép đôi thành công!")
                 } else {
-                    appendLog("✗ Ghép đôi thất bại (kiểm tra lại mã 6 số hoặc cổng).")
+                    appendLog("✗ Ghép đôi thất bại. Hãy kiểm tra lại cổng & mã 6 số.")
                 }
                 _connectionState.value =
                     if (isConnected) AdbState.CONNECTED else AdbState.DISCONNECTED
@@ -160,15 +166,20 @@ class HtpAdbManager private constructor(context: Context) : AbsAdbConnectionMana
     suspend fun connectToDevice(host: String, port: Int): Result<Boolean> =
         withContext(Dispatchers.IO) {
             _connectionState.value = AdbState.CONNECTING
-            appendLog("> Đang kết nối ADB tới $host:$port...")
+            val targetHost = if (host.isBlank() || host.contains(":")) "127.0.0.1" else host.trim()
+            appendLog("> Đang kết nối ADB tới $targetHost:$port...")
             runCatching {
-                val ok = connect(host, port)
+                var ok = runCatching { connect(targetHost, port) }.getOrDefault(false)
+                if (!ok && targetHost != "127.0.0.1") {
+                    appendLog("> Thử lại qua 127.0.0.1:$port...")
+                    ok = connect("127.0.0.1", port)
+                }
                 if (ok) {
                     _connectionState.value = AdbState.CONNECTED
-                    appendLog("✓ Đã kết nối ADB ($host:$port)!")
+                    appendLog("✓ Đã kết nối ADB thành công!")
                 } else {
                     _connectionState.value = AdbState.DISCONNECTED
-                    appendLog("✗ Không thể kết nối ADB.")
+                    appendLog("✗ Không thể kết nối. Hãy kiểm tra Gỡ lỗi không dây đang BẬT.")
                 }
                 ok
             }.onFailure { e ->
@@ -188,7 +199,7 @@ class HtpAdbManager private constructor(context: Context) : AbsAdbConnectionMana
                     appendLog("✓ Kết nối ADB tự động thành công!")
                 } else {
                     _connectionState.value = AdbState.DISCONNECTED
-                    appendLog("✗ Không tìm thấy cổng ADB đang mở. Hãy nhập cổng kết nối thủ công.")
+                    appendLog("✗ Chưa tự tìm thấy cổng. Hãy nhập cổng 5 số ở màn hình Gỡ lỗi không dây.")
                 }
                 ok
             }.onFailure { e ->
@@ -206,6 +217,7 @@ class HtpAdbManager private constructor(context: Context) : AbsAdbConnectionMana
     suspend fun execShell(command: String): Result<String> = withContext(Dispatchers.IO) {
         if (!isConnected) {
             _connectionState.value = AdbState.DISCONNECTED
+            appendLog("✗ Chưa kết nối ADB!")
             return@withContext Result.failure(IllegalStateException("Chưa kết nối ADB"))
         }
         runCatching {
@@ -222,10 +234,14 @@ class HtpAdbManager private constructor(context: Context) : AbsAdbConnectionMana
                 }
             }
             val resultStr = output.toString().trim()
-            if (resultStr.isNotEmpty()) {
+            if (resultStr.contains("SecurityException", ignoreCase = true) ||
+                resultStr.contains("Permission denial", ignoreCase = true)
+            ) {
+                appendLog("⚠ Thiếu quyền bảo mật: Bật thêm 'Gỡ lỗi USB (Cài đặt bảo mật)' trong Nhà phát triển.")
+            } else if (resultStr.isNotEmpty()) {
                 appendLog(resultStr)
             } else {
-                appendLog("✓ Thực thi xong")
+                appendLog("✓ Đã thực thi")
             }
             resultStr
         }.onFailure { e ->

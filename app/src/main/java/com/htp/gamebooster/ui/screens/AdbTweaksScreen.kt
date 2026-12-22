@@ -35,6 +35,7 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
     val scope = rememberCoroutineScope()
     val adbState by adbManager.connectionState.collectAsState()
     val logs by adbManager.adbLogs.collectAsState()
+    val isConnected = adbState == HtpAdbManager.AdbState.CONNECTED
 
     val nsdHelper = remember { NsdDiscoveryHelper(context) }
     val discoveredPair by nsdHelper.pairingEndpoint.collectAsState()
@@ -58,15 +59,37 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
     }
     LaunchedEffect(discoveredConnect) {
         discoveredConnect?.let { ep ->
-            if (hostInput.isBlank()) hostInput = ep.host
+            hostInput = ep.host
             connectPortInput = ep.port.toString()
         }
     }
 
-    // Tweak states
     var dpiValue by remember { mutableFloatStateOf(480f) }
-    var pointerSpeed by remember { mutableFloatStateOf(2f) } // -7..7
+    var pointerSpeed by remember { mutableFloatStateOf(3f) }
     var fixedPerfMode by remember { mutableStateOf(false) }
+
+    fun runAdbCmd(cmd: String, successToast: String? = null) {
+        if (!isConnected) {
+            Toast.makeText(context, "Bạn chưa kết nối ADB ở Bước 2!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val res = adbManager.execShell(cmd)
+            res.onSuccess { out ->
+                if (out.contains("SecurityException", true) || out.contains("Permission denial", true)) {
+                    Toast.makeText(
+                        context,
+                        "Máy chặn quyền Settings: hãy bật 'Gỡ lỗi USB (Cài đặt bảo mật)' trong Nhà phát triển",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else if (successToast != null) {
+                    Toast.makeText(context, successToast, Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure { err ->
+                Toast.makeText(context, "Lỗi ADB: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -75,58 +98,86 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(
-            text = "GỠ LỖI KHÔNG DÂY & TINH CHỈNH",
-            color = NeonCyan,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
+        // Prominent Status Banner
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = if (isConnected) EmeraldOk.copy(alpha = 0.14f) else AmberWarn.copy(alpha = 0.12f)
+            ),
+            border = BorderStroke(1.5.dp, if (isConnected) EmeraldOk else AmberWarn),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (isConnected) Icons.Default.CheckCircle else Icons.Default.WifiTethering,
+                        contentDescription = null,
+                        tint = if (isConnected) EmeraldOk else AmberWarn,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column {
+                        Text(
+                            text = when (adbState) {
+                                HtpAdbManager.AdbState.CONNECTED -> "ADB ĐÃ KẾT NỐI"
+                                HtpAdbManager.AdbState.PAIRING -> "ĐANG GHÉP ĐÔI..."
+                                HtpAdbManager.AdbState.CONNECTING -> "ĐANG KẾT NỐI..."
+                                HtpAdbManager.AdbState.DISCONNECTED -> "CHƯA KẾT NỐI ADB"
+                            },
+                            color = if (isConnected) EmeraldOk else AmberWarn,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = if (isConnected)
+                                "Sẵn sàng chỉnh DPI, Tốc độ chạm & chạy Macro"
+                            else
+                                "Làm theo 2 bước dưới đây để kết nối không cần root",
+                            color = TextPrimary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                if (isConnected) {
+                    TextButton(
+                        onClick = {
+                            runAdbCmd("id && wm density", "ADB hoạt động bình thường!")
+                        }
+                    ) {
+                        Text("Test", color = EmeraldOk, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
 
-        // Wireless Debugging Card
+        // Step 1: Pair
         Card(
             colors = CardDefaults.cardColors(containerColor = CardDark),
-            border = BorderStroke(
-                1.dp,
-                if (adbState == HtpAdbManager.AdbState.CONNECTED) EmeraldOk.copy(alpha = 0.6f)
-                else BorderSubtle
-            ),
+            border = BorderStroke(1.dp, BorderSubtle),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "1. Ghép đôi & Kết nối ADB (Android 11+)",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                    Text(
-                        text = when (adbState) {
-                            HtpAdbManager.AdbState.CONNECTED -> "ĐÃ KẾT NỐI"
-                            HtpAdbManager.AdbState.PAIRING -> "ĐANG GHÉP..."
-                            HtpAdbManager.AdbState.CONNECTING -> "ĐANG NỐI..."
-                            HtpAdbManager.AdbState.DISCONNECTED -> "CHƯA NỐI"
-                        },
-                        color = when (adbState) {
-                            HtpAdbManager.AdbState.CONNECTED -> EmeraldOk
-                            HtpAdbManager.AdbState.DISCONNECTED -> AmberWarn
-                            else -> NeonCyan
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
                 Text(
-                    "Bước 1: Bật 'Gỡ lỗi không dây' trong Tùy chọn nhà phát triển.\n" +
-                        "Bước 2: Bấm 'Thông báo nhập mã' hoặc chia đôi màn hình -> chọn 'Ghép đôi thiết bị bằng mã ghép đôi'.",
+                    "BƯỚC 1: GHÉP ĐÔI (CHỈ CẦN LÀM 1 LẦN)",
+                    color = NeonCyan,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.sp
+                )
+                Text(
+                    "1) Bấm 'Mở Nhà phát triển' → bật 'Gỡ lỗi không dây'.\n" +
+                        "2) Bấm 'Thông báo nhập mã' để hiện khung nhập trên thanh thông báo.\n" +
+                        "3) Chọn 'Ghép đôi thiết bị bằng mã ghép đôi' và nhập mã 6 số.",
                     color = TextMuted,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
@@ -136,17 +187,18 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    Button(
                         onClick = { DeviceMonitor.openDeveloperSettings(context) },
                         modifier = Modifier.weight(1f),
-                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.buttonColors(containerColor = CardElevated),
+                        border = BorderStroke(1.dp, NeonCyan),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(Icons.Default.Settings, null, tint = NeonCyan, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Mở Nhà phát triển", color = NeonCyan, fontSize = 12.sp)
+                        Text("Mở Nhà phát triển", color = NeonCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
-                    OutlinedButton(
+                    Button(
                         onClick = {
                             PairingReplyReceiver.showPairingNotification(
                                 context = context,
@@ -155,28 +207,27 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                             )
                             Toast.makeText(
                                 context,
-                                "Đã hiện thông báo nhập mã! Hãy kéo thanh thông báo xuống khi thấy mã 6 số.",
+                                "Đã hiện thông báo! Kéo thanh thông báo xuống để nhập mã 6 số.",
                                 Toast.LENGTH_LONG
                             ).show()
                         },
                         modifier = Modifier.weight(1f),
-                        border = BorderStroke(1.dp, FireOrange.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.buttonColors(containerColor = CardElevated),
+                        border = BorderStroke(1.dp, FireOrange),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(Icons.Default.NotificationsActive, null, tint = FireOrange, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Thông báo nhập mã", color = FireOrange, fontSize = 12.sp)
+                        Text("Thông báo nhập mã", color = FireOrange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
-                if (discoveredPair != null || discoveredConnect != null) {
+                if (discoveredPair != null) {
                     Text(
-                        text = buildString {
-                            discoveredPair?.let { append("• Tìm thấy cổng ghép đôi: ${it.host}:${it.port}\n") }
-                            discoveredConnect?.let { append("• Tìm thấy cổng kết nối: ${it.host}:${it.port}") }
-                        }.trim(),
+                        "✓ Tự tìm thấy cổng ghép đôi: ${discoveredPair!!.port}",
                         color = EmeraldOk,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 
@@ -186,15 +237,15 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                 ) {
                     OutlinedTextField(
                         value = pairPortInput,
-                        onValueChange = { pairPortInput = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Cổng ghép đôi", fontSize = 12.sp) },
+                        onValueChange = { pairPortInput = it.filter(Char::isDigit) },
+                        label = { Text("Cổng (5 số)", fontSize = 12.sp) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = pairCodeInput,
-                        onValueChange = { if (it.length <= 6) pairCodeInput = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = { if (it.length <= 6) pairCodeInput = it.filter(Char::isDigit) },
                         label = { Text("Mã 6 số", fontSize = 12.sp) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -206,12 +257,18 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                     onClick = {
                         val port = pairPortInput.toIntOrNull()
                         if (port == null || pairCodeInput.length != 6) {
-                            Toast.makeText(context, "Nhập đúng cổng ghép đôi và mã 6 số", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Nhập đủ cổng (5 số) và mã 6 số!", Toast.LENGTH_SHORT).show()
                         } else {
                             scope.launch {
-                                val res = adbManager.pairDevice(hostInput.ifBlank { "127.0.0.1" }, port, pairCodeInput)
+                                val res = adbManager.pairDevice(hostInput, port, pairCodeInput)
                                 if (res.getOrDefault(false)) {
-                                    adbManager.autoConnectTls(4000L)
+                                    Toast.makeText(context, "Ghép đôi thành công! Đang tự kết nối...", Toast.LENGTH_SHORT).show()
+                                    val cPort = discoveredConnect?.port ?: connectPortInput.toIntOrNull()
+                                    if (cPort != null) {
+                                        adbManager.connectToDevice(hostInput, cPort)
+                                    } else {
+                                        adbManager.autoConnectTls(5000L)
+                                    }
                                 }
                             }
                         }
@@ -221,10 +278,58 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                     colors = ButtonDefaults.buttonColors(containerColor = FireOrange),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Ghép đôi (Pair)", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("GHÉP ĐÔI NGAY", color = Color.White, fontWeight = FontWeight.ExtraBold)
                 }
+            }
+        }
 
-                HorizontalDivider(color = BorderSubtle)
+        // Step 2: Connect
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "BƯỚC 2: KẾT NỐI ADB",
+                    color = NeonCyan,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.sp
+                )
+                Text(
+                    if (discoveredConnect != null)
+                        "✓ Đã tự phát hiện cổng kết nối: ${discoveredConnect!!.port} (bấm nút xanh bên dưới)"
+                    else
+                        "Bấm 'Tự động kết nối', hoặc nhập cổng 5 số hiển thị ở màn hình Gỡ lỗi không dây.",
+                    color = if (discoveredConnect != null) EmeraldOk else TextMuted,
+                    fontSize = 12.sp
+                )
+
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val dPort = discoveredConnect?.port
+                            if (dPort != null) {
+                                adbManager.connectToDevice(discoveredConnect!!.host, dPort)
+                            } else {
+                                adbManager.autoConnectTls(5000L)
+                            }
+                        }
+                    },
+                    enabled = adbState != HtpAdbManager.AdbState.CONNECTING,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Bolt, null, tint = Color(0xFF001F24))
+                    Spacer(Modifier.width(6.dp))
+                    Text("TỰ ĐỘNG KẾT NỐI (1 CHẠM)", color = Color(0xFF001F24), fontWeight = FontWeight.ExtraBold)
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -233,29 +338,27 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                 ) {
                     OutlinedTextField(
                         value = connectPortInput,
-                        onValueChange = { connectPortInput = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Cổng kết nối", fontSize = 12.sp) },
+                        onValueChange = { connectPortInput = it.filter(Char::isDigit) },
+                        label = { Text("Cổng kết nối thủ công", fontSize = 12.sp) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
                     )
-                    Button(
+                    OutlinedButton(
                         onClick = {
-                            scope.launch {
-                                val port = connectPortInput.toIntOrNull()
-                                if (port != null) {
-                                    adbManager.connectToDevice(hostInput.ifBlank { "127.0.0.1" }, port)
-                                } else {
-                                    adbManager.autoConnectTls(5000L)
-                                }
+                            val p = connectPortInput.toIntOrNull()
+                            if (p == null) {
+                                Toast.makeText(context, "Nhập cổng 5 số", Toast.LENGTH_SHORT).show()
+                            } else {
+                                scope.launch { adbManager.connectToDevice(hostInput, p) }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
+                        border = BorderStroke(1.dp, NeonCyan),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text("Kết nối", color = Color(0xFF001F24), fontWeight = FontWeight.Bold)
+                        Text("Kết nối", color = NeonCyan)
                     }
-                    if (adbState == HtpAdbManager.AdbState.CONNECTED) {
+                    if (isConnected) {
                         OutlinedButton(
                             onClick = { scope.launch { adbManager.disconnectAdb() } },
                             border = BorderStroke(1.dp, DangerRed),
@@ -268,7 +371,7 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
             }
         }
 
-        // System Tweaks Card (ADB)
+        // System Tweaks Card
         Card(
             colors = CardDefaults.cardColors(containerColor = CardDark),
             border = BorderStroke(1.dp, BorderSubtle),
@@ -279,13 +382,12 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    "2. Tinh chỉnh DPI & Tốc độ chạm (qua ADB)",
+                    "TINH CHỈNH HỆ THỐNG (ADB)",
                     color = TextPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
 
-                // DPI
                 Text("Mật độ hiển thị (DPI): ${dpiValue.roundToInt()}", color = NeonCyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Slider(
                     value = dpiValue,
@@ -312,11 +414,7 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = {
-                            scope.launch {
-                                adbManager.execShell("wm density ${dpiValue.roundToInt()}")
-                            }
-                        },
+                        onClick = { runAdbCmd("wm density ${dpiValue.roundToInt()}", "Đã đổi DPI thành ${dpiValue.roundToInt()}") },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
                         shape = RoundedCornerShape(10.dp)
@@ -324,7 +422,7 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                         Text("Áp dụng DPI", color = Color(0xFF001F24), fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        onClick = { scope.launch { adbManager.execShell("wm density reset") } },
+                        onClick = { runAdbCmd("wm density reset", "Đã khôi phục DPI gốc") },
                         border = BorderStroke(1.dp, BorderSubtle),
                         shape = RoundedCornerShape(10.dp)
                     ) {
@@ -334,7 +432,6 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
 
                 HorizontalDivider(color = BorderSubtle)
 
-                // Pointer Speed
                 Text("Tốc độ con trỏ hệ thống: ${pointerSpeed.roundToInt()} (-7 đến +7)", color = TextPrimary, fontSize = 13.sp)
                 Slider(
                     value = pointerSpeed,
@@ -344,11 +441,7 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                     colors = SliderDefaults.colors(thumbColor = FireOrange, activeTrackColor = FireOrange)
                 )
                 Button(
-                    onClick = {
-                        scope.launch {
-                            adbManager.execShell("settings put system pointer_speed ${pointerSpeed.roundToInt()}")
-                        }
-                    },
+                    onClick = { runAdbCmd("settings put system pointer_speed ${pointerSpeed.roundToInt()}", "Đã lưu tốc độ con trỏ!") },
                     colors = ButtonDefaults.buttonColors(containerColor = FireOrange),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -356,26 +449,21 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                     Text("Lưu tốc độ con trỏ", color = Color.White, fontWeight = FontWeight.Bold)
                 }
 
-                HorizontalDivider(color = BorderSubtle)
-
-                // Long press timeout & Animation
-                Text("Độ trễ chạm giữ & Hoạt ảnh:", color = TextPrimary, fontSize = 13.sp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { scope.launch { adbManager.execShell("settings put secure long_press_timeout 200") } },
+                        onClick = { runAdbCmd("settings put secure long_press_timeout 200", "Đã giảm độ trễ chạm 200ms") },
                         modifier = Modifier.weight(1f),
                         border = BorderStroke(1.dp, BorderSubtle)
                     ) { Text("Chạm 200ms", fontSize = 12.sp, color = NeonCyan) }
                     OutlinedButton(
                         onClick = {
-                            scope.launch {
-                                adbManager.execShell("settings put global window_animation_scale 0")
-                                adbManager.execShell("settings put global transition_animation_scale 0")
-                                adbManager.execShell("settings put global animator_duration_scale 0")
-                            }
+                            runAdbCmd(
+                                "settings put global window_animation_scale 0 && settings put global transition_animation_scale 0 && settings put global animator_duration_scale 0",
+                                "Đã tắt hoạt ảnh!"
+                            )
                         },
                         modifier = Modifier.weight(1f),
                         border = BorderStroke(1.dp, BorderSubtle)
@@ -395,9 +483,7 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                         checked = fixedPerfMode,
                         onCheckedChange = { enabled ->
                             fixedPerfMode = enabled
-                            scope.launch {
-                                adbManager.execShell("cmd power set-fixed-performance-mode-enabled $enabled")
-                            }
+                            runAdbCmd("cmd power set-fixed-performance-mode-enabled $enabled", "Đã cập nhật chế độ hiệu năng!")
                         }
                     )
                 }
@@ -419,7 +505,12 @@ fun AdbTweaksScreen(adbManager: HtpAdbManager) {
                     logs.takeLast(8).forEach { line ->
                         Text(
                             text = line,
-                            color = if (line.startsWith("✓")) EmeraldOk else if (line.startsWith("✗")) DangerRed else TextPrimary,
+                            color = when {
+                                line.startsWith("✓") -> EmeraldOk
+                                line.startsWith("✗") -> DangerRed
+                                line.startsWith("⚠") -> AmberWarn
+                                else -> TextPrimary
+                            },
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
